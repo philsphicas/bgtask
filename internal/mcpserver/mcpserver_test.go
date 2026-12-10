@@ -415,6 +415,40 @@ func TestLifecycle_StopStartRestartRemoveCleanup(t *testing.T) {
 	}
 }
 
+func TestLifecycle_FailFastPreservesPartialOutput(t *testing.T) {
+	svc, _ := newTestService(t)
+	ts := httptest.NewServer(mcpserver.NewHandler(svc, "test"))
+	defer ts.Close()
+	cs := connectClient(t, ts.URL)
+
+	if _, res := callTool[mcpserver.RunOutput](t, cs, "bgtask_run", mcpserver.RunInput{
+		Name: "partial", Command: []string{"sleep", "10"}, Cwd: t.TempDir(),
+	}); res.IsError {
+		t.Fatal("bgtask_run unexpectedly failed")
+	}
+
+	out, res := callTool[mcpserver.StopOutput](t, cs, "bgtask_stop", mcpserver.StopInput{
+		SelectionInput: mcpserver.SelectionInput{Refs: []string{"partial", "missing", "unreached"}},
+	})
+	if !res.IsError || out.Error == nil || out.Error.Code != "not_found" || out.Error.Ref != "missing" {
+		t.Fatalf("output = %+v, IsError=%v; want structured not_found for missing", out, res.IsError)
+	}
+	if out.Mode != "refs" || !out.StoppedEarly || out.Counts.Changed != 1 || out.Counts.Failed != 1 {
+		t.Fatalf("partial batch output lost: %+v", out)
+	}
+	if len(out.Items) != 2 || out.ItemsOmitted != 0 {
+		t.Fatalf("partial batch items = %+v, omitted=%d", out.Items, out.ItemsOmitted)
+	}
+	var changed, failed bool
+	for _, item := range out.Items {
+		changed = changed || (item.Ref == "partial" && item.Changed)
+		failed = failed || (item.Ref == "missing" && item.Error != nil && item.Error.Code == "not_found")
+	}
+	if !changed || !failed {
+		t.Fatalf("partial batch items lost success or failure: %+v", out.Items)
+	}
+}
+
 // TestRenameAndSetLabels exercises bgtask_rename and bgtask_set_labels,
 // including set_labels' wholesale-replace (not additive) semantics.
 func TestRenameAndSetLabels(t *testing.T) {
