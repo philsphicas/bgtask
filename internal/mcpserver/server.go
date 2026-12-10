@@ -14,6 +14,7 @@
 package mcpserver
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -69,7 +70,7 @@ func newServer(svc *taskservice.Service, version string) *mcp.Server {
 	}, nil)
 	h := &handlers{svc: svc}
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "bgtask_list",
 		Description: "List bgtask-managed tasks as compact, newest-first summaries. Filter by states and/or labels; " +
 			"use states=[\"running\"] when asked what is currently running. Results default to 20 and are capped at 100; " +
@@ -77,13 +78,13 @@ func newServer(svc *taskservice.Service, version string) *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{Title: "Tasks: List", ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolPtr(false)},
 	}, h.list)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:        "bgtask_get",
 		Description: "Get one task by name or ID with full configuration and freshly resolved status, including exact argv, cwd, env key names, restart/health settings, PIDs, ports, timestamps, and log path.",
 		Annotations: &mcp.ToolAnnotations{Title: "Tasks: Get", ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolPtr(false)},
 	}, h.get)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "bgtask_run",
 		Description: "Launch a new background task under bgtask's supervision: a detached, restartable process whose output is " +
 			"captured to a log file and whose lifecycle (running/exited/dead) can be queried later. Fails with a conflict error " +
@@ -94,14 +95,14 @@ func newServer(svc *taskservice.Service, version string) *mcp.Server {
 
 	addLogsTool(s, h)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "bgtask_start",
 		Description: "Re-launch existing stopped tasks; use bgtask_run to create a new task. Set exactly one top-level selector: " +
 			"refs (fail-fast, max 50), labels (OR match, best-effort), or all (best-effort).",
 		Annotations: &mcp.ToolAnnotations{Title: "Tasks: Start", DestructiveHint: boolPtr(false), IdempotentHint: false, OpenWorldHint: boolPtr(true)},
 	}, h.start)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "bgtask_stop",
 		Description: "Stop tasks selected by exactly one top-level selector: refs (fail-fast, max 50), labels (OR match, " +
 			"best-effort), or all (best-effort). Destructive: signals " +
@@ -110,7 +111,7 @@ func newServer(svc *taskservice.Service, version string) *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{Title: "Tasks: Stop", DestructiveHint: boolPtr(true), IdempotentHint: true, OpenWorldHint: boolPtr(true)},
 	}, h.stop)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "bgtask_restart",
 		Description: "Restart running tasks selected by exactly one top-level selector: refs (fail-fast, max 50), labels " +
 			"(OR match, best-effort), or all (best-effort). Destructive: " +
@@ -119,7 +120,7 @@ func newServer(svc *taskservice.Service, version string) *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{Title: "Tasks: Restart", DestructiveHint: boolPtr(true), IdempotentHint: false, OpenWorldHint: boolPtr(true)},
 	}, h.restart)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "bgtask_remove",
 		Description: "Stop (if running) and permanently delete task state and logs, selected by exactly one top-level selector: " +
 			"refs (fail-fast, max 50), labels (OR match, best-effort), or all (best-effort). " +
@@ -127,7 +128,7 @@ func newServer(svc *taskservice.Service, version string) *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{Title: "Tasks: Remove", DestructiveHint: boolPtr(true), IdempotentHint: false, OpenWorldHint: boolPtr(true)},
 	}, h.remove)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "bgtask_cleanup",
 		Description: "Permanently delete on-disk state for every non-running (exited, dead, or unknown) task. Running tasks are " +
 			"left alone and reported as a no-op. Destructive and irreversible, but safe to call repeatedly (a second call simply " +
@@ -135,13 +136,13 @@ func newServer(svc *taskservice.Service, version string) *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{Title: "Tasks: Cleanup", DestructiveHint: boolPtr(true), IdempotentHint: true, OpenWorldHint: boolPtr(false)},
 	}, h.cleanup)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:        "bgtask_rename",
 		Description: "Rename a task. The new name must be unique among all tasks; the task keeps its ID and all other configuration.",
 		Annotations: &mcp.ToolAnnotations{Title: "Tasks: Rename", DestructiveHint: boolPtr(false), IdempotentHint: true, OpenWorldHint: boolPtr(false)},
 	}, h.rename)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "bgtask_set_labels",
 		Description: "Destructive: wholesale-replace a task's labels with exactly the given set. This is not additive -- any " +
 			"label not included is removed. Pass an empty (or omitted) labels list to clear all labels.",
@@ -149,4 +150,16 @@ func newServer(svc *taskservice.Service, version string) *mcp.Server {
 	}, h.setLabels)
 
 	return s
+}
+
+// The SDK only auto-populates structured output for successful calls.
+// Preserve bgtask's typed domain errors and partial batch outcomes explicitly.
+func addTool[In, Out any](s *mcp.Server, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out]) {
+	mcp.AddTool(s, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		result, out, err := handler(ctx, req, in)
+		if err == nil && result != nil && result.IsError && result.StructuredContent == nil {
+			result.StructuredContent = out
+		}
+		return result, out, err
+	})
 }
